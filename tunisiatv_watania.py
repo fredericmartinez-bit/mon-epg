@@ -2,10 +2,13 @@
 
 import html
 import re
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Africa/Tunis")
@@ -105,8 +108,15 @@ def fetch(url):
         },
     )
 
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return response.read().decode("utf-8", errors="replace")
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, OSError) as error:
+            if attempt == 3:
+                raise
+            print(f"::warning::Tunisie TV : tentative {attempt}/3 échouée ({error})")
+            time.sleep(2 * attempt)
 
 
 def xmltv_time(dt):
@@ -148,84 +158,78 @@ def parse_time_range(value, base_date):
     return start, stop
 
 
-today = datetime.now(TZ)
+def main():
+    today = datetime.now(TZ)
+    day_number = today.isoweekday()
+    tv = ET.Element("tv", {
+        "generator-info-name": "tunisiatv.tn official EPG"
+    })
+    total = 0
 
-# 1=lundi ... 7=dimanche
-day_number = today.isoweekday()
-
-tv = ET.Element("tv", {
-    "generator-info-name": "tunisiatv.tn official EPG"
-})
-
-total = 0
-
-for channel_id, info in CHANNELS.items():
-    channel = ET.SubElement(tv, "channel", {"id": channel_id})
-    ET.SubElement(channel, "display-name", {"lang": "fr"}).text = info["name"]
-
-    url = (
-        f"https://www.tunisiatv.tn/ar/programme/"
-        f"{day_number}/{info['id']}/{info['slug']}"
-    )
-
-    print(f"\n{info['name']}")
-    print(url)
-
-    page = fetch(url)
-
-    parser = ScheduleParser()
-    parser.feed(page)
-
-    seen = set()
-    count = 0
-
-    for item in parser.programs:
-        start, stop = parse_time_range(item["time"], today)
-
-        if not start or not stop:
-            continue
-
-        key = (
-            start.isoformat(),
-            stop.isoformat(),
-            item["title"],
+    for channel_id, info in CHANNELS.items():
+        url = (
+            f"https://www.tunisiatv.tn/ar/programme/"
+            f"{day_number}/{info['id']}/{info['slug']}"
         )
+        print(f"\n{info['name']}")
+        print(url)
 
-        if key in seen:
+        try:
+            page = fetch(url)
+        except (urllib.error.URLError, OSError) as error:
+            print(f"::warning::{info['name']} indisponible après 3 tentatives : {error}")
             continue
 
-        seen.add(key)
+        parser = ScheduleParser()
+        parser.feed(page)
+        programmes = []
+        seen = set()
 
-        programme = ET.SubElement(
-            tv,
-            "programme",
-            {
+        for item in parser.programs:
+            try:
+                start, stop = parse_time_range(item["time"], today)
+            except ValueError:
+                continue
+            if not start or not stop:
+                continue
+
+            key = (start.isoformat(), stop.isoformat(), item["title"])
+            if key in seen:
+                continue
+            seen.add(key)
+
+            programme = ET.Element("programme", {
                 "start": xmltv_time(start),
                 "stop": xmltv_time(stop),
                 "channel": channel_id,
-            },
-        )
+            })
+            ET.SubElement(programme, "title", {"lang": "ar"}).text = item["title"]
+            if item["desc"]:
+                ET.SubElement(programme, "desc", {"lang": "ar"}).text = item["desc"]
+            if item["image"]:
+                ET.SubElement(programme, "icon", {"src": item["image"]})
+            programmes.append(programme)
 
-        ET.SubElement(programme, "title", {"lang": "ar"}).text = item["title"]
+        if not programmes:
+            print(f"::warning::{info['name']} : aucun programme exploitable")
+            continue
 
-        if item["desc"]:
-            ET.SubElement(programme, "desc", {"lang": "ar"}).text = item["desc"]
+        channel = ET.SubElement(tv, "channel", {"id": channel_id})
+        ET.SubElement(channel, "display-name", {"lang": "fr"}).text = info["name"]
+        tv.extend(programmes)
+        total += len(programmes)
+        print("Programmes :", len(programmes))
 
-        if item["image"]:
-            ET.SubElement(programme, "icon", {"src": item["image"]})
+    # Toujours remplacer le fichier intermédiaire, même si les deux sources sont
+    # indisponibles : une ancienne copie suivie dans Git ne doit pas être réutilisée.
+    output = Path("watania-officiel.xml")
+    temporary = output.with_suffix(".xml.tmp")
+    ET.indent(tv, space="  ")
+    ET.ElementTree(tv).write(temporary, encoding="utf-8", xml_declaration=True)
+    temporary.replace(output)
+    print("\nTOTAL :", total)
+    print("Fichier :", output)
 
-        count += 1
 
-    total += count
-    print("Programmes :", count)
-
-ET.indent(tv, space="  ")
-
-ET.ElementTree(tv).write(
-    "watania-officiel.xml",
-    encoding="utf-8",
-    xml_declaration=True,
-)
-
-print("\nTOTAL :", total)
-print("Fichier : watania-officiel.xml")
+if __name__ == "__main__":
+    main()
