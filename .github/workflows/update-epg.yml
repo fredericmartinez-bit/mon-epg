@@ -2,6 +2,11 @@ name: Update EPG
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - tunisiatv_watania.py
+      - .github/workflows/update-epg.yml
   schedule:
     - cron: '15 0,6,12,18 * * *'
 
@@ -159,6 +164,32 @@ jobs:
                   TARGET_IDS.discard(cid)
                   SOURCES.remove(source)
 
+          # Une panne Watania ne doit ni effacer sa grille précédente,
+          # ni empêcher l'actualisation de l'autre Watania et des autres chaînes.
+          watania_ids = {"Watania1.tn", "Watania2.tn"}
+          try:
+              watania_root = ET.parse("watania-officiel.xml").getroot()
+          except (OSError, ET.ParseError):
+              watania_root = ET.Element("tv")
+          for cid in watania_ids:
+              fresh = False
+              for item in watania_root.findall("programme"):
+                  if item.get("channel") != cid or not item.findtext("title", "").strip():
+                      continue
+                  try:
+                      stop = datetime.strptime(item.get("stop", ""), "%Y%m%d%H%M%S %z")
+                  except (ValueError, TypeError):
+                      continue
+                  if stop > now:
+                      fresh = True
+                      break
+              has_channel = any(c.get("id") == cid for c in watania_root.findall("channel"))
+              if not fresh or not has_channel:
+                  print(f"::warning::{cid}: source indisponible ou périmée ; ancienne grille conservée")
+                  TARGET_IDS.discard(cid)
+          if not watania_ids.intersection(TARGET_IDS):
+              SOURCES.remove("watania-officiel.xml")
+
           # Conserver l'ancienne grille Motorvision+ si Pickx est vide.
           try:
               pickx_root = ET.parse("motorvisionplus-pickx.xml").getroot()
@@ -295,7 +326,10 @@ jobs:
               for p in root.findall("programme")
           )
 
-          optional_ids = {"PitchounKidsMusic.fr", "NatGeoWild.fr", "SQOOLTV.fr"}
+          optional_ids = {
+              "PitchounKidsMusic.fr", "NatGeoWild.fr", "SQOOLTV.fr",
+              "Watania1.tn", "Watania2.tn",
+          }
           print("TOTAL:", len(root.findall("programme")))
 
           for cid in ids:
@@ -361,3 +395,4 @@ jobs:
           git commit -m "Mise à jour automatique EPG"
           git pull --rebase --autostash origin main
           git push
+
