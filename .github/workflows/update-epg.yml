@@ -2,6 +2,11 @@ name: Update EPG
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - tunisiatv_watania.py
+      - .github/workflows/update-epg.yml
   schedule:
     - cron: '15 0,6,12,18 * * *'
 
